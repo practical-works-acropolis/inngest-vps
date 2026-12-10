@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Nightly run-history retention (Inngest's self-hosting runbook, see pg-retention.sql).
-# Installed in root's crontab on the VPS by remote-bootstrap.sh:
-#   30 3 * * * /opt/inngest/scripts/pg-retention.sh >> /var/log/inngest-pg-retention.log 2>&1
-# Runs after the 03:00 backup, so the last backup still holds what this deletes.
+# Run nightly by nightly-maintenance.sh, BEFORE the backup (HOMEINFRA-913). What this deletes
+# is still in the previous night's dump.
 
 set -euo pipefail
 
 cd /opt/inngest
 
-# Keep 14 days of finished runs. The runbook's default is 30; this is a 2 GB box, and
-# deletion is status-gated, so nothing in flight is ever removed at any window.
-DAYS=14
+# Keep 7 days of finished runs. The runbook's default is 30; this is a 2 GB box, and
+# deletion is status-gated, so nothing in flight is ever removed at any window. Was 14 until
+# HOMEINFRA-913: at 14 the database reached 16 GB with a 77% cache hit rate on a CPU-capped box.
+DAYS=7
 BATCH=5000
 
 psql_inngest() { docker compose exec -T postgres psql -U inngest -d inngest -v ON_ERROR_STOP=1 "$@"; }
