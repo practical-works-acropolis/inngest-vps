@@ -70,15 +70,18 @@ run "local .env matches the VPS" "$LIVE" "$LIVE"
 assert_pushed "matching .env"
 # The bootstrap gets the db-restart flag as exactly 0 or 1, and rsync --delete spares the
 # record of the Caddyfile caddy last loaded (HOMEINFRA-933).
-grep -q 'INSTALL_ALLOW_DB_RESTART=0 bash /opt/inngest/scripts/remote-bootstrap.sh' "$TMP/ssh.calls" || fail "bootstrap not called with INSTALL_ALLOW_DB_RESTART=0"
-grep -q -- "--exclude .deploy-state/" "$TMP/rsync.calls" || fail "rsync --delete would remove .deploy-state/"
+grep -q 'INSTALL_ALLOW_DB_RESTART=0 bash /opt/inngest/.deploy-state/next/scripts/remote-bootstrap.sh' "$TMP/ssh.calls" || fail "bootstrap not called with INSTALL_ALLOW_DB_RESTART=0"
+grep -qx '.deploy-state/' "$ROOT/scripts/deploy-excludes.txt" || fail "rsync --delete would remove .deploy-state/"
+grep -q -- "--exclude-from=.*deploy-excludes.txt .*:/opt/inngest/.deploy-state/next/$" "$TMP/rsync.calls" || fail "the tree must be pushed to the staging dir"
+grep -q ":/opt/inngest/.deploy-state/next/.env$" "$TMP/rsync.calls" || fail ".env must be pushed to the staging dir"
+! grep -q ":/opt/inngest/$\|:/opt/inngest/.env$" "$TMP/rsync.calls" || fail "install.sh must not write the live tree or .env"
 
 run "deliberate db restart" "$LIVE" "$LIVE" INSTALL_ALLOW_DB_RESTART=1
 assert_pushed "INSTALL_ALLOW_DB_RESTART=1"
-grep -q 'INSTALL_ALLOW_DB_RESTART=1 bash /opt/inngest/scripts/remote-bootstrap.sh' "$TMP/ssh.calls" || fail "INSTALL_ALLOW_DB_RESTART=1 not forwarded"
+grep -q 'INSTALL_ALLOW_DB_RESTART=1 bash /opt/inngest/.deploy-state/next/scripts/remote-bootstrap.sh' "$TMP/ssh.calls" || fail "INSTALL_ALLOW_DB_RESTART=1 not forwarded"
 
 run "db restart flag is not passed through as a string" "$LIVE" "$LIVE" 'INSTALL_ALLOW_DB_RESTART=1;id'
-grep -q 'INSTALL_ALLOW_DB_RESTART=0 bash /opt/inngest/scripts/remote-bootstrap.sh' "$TMP/ssh.calls" || fail "a flag other than 1 must reach the box as 0"
+grep -q 'INSTALL_ALLOW_DB_RESTART=0 bash /opt/inngest/.deploy-state/next/scripts/remote-bootstrap.sh' "$TMP/ssh.calls" || fail "a flag other than 1 must reach the box as 0"
 
 run "local .env lacks a name the VPS has" "$(grep -v MCP_BEARER <<<"$LIVE")" "$LIVE"
 assert_refused "missing name" "INNGEST_MCP_BEARER: set on the VPS, missing locally"

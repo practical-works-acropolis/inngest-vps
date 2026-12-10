@@ -1,0 +1,10 @@
+.env
+sync-apps.conf
+inngest.yaml
+certs/
+backups/
+status/
+.deploy-state/
+.git/
+.setup.local
+terraform/
