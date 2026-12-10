@@ -25,7 +25,7 @@ EOF
 cat >"$TMP/bin/df" <<'EOF'
 #!/usr/bin/env bash
 echo "Filesystem 1024-blocks Used Available Capacity Mounted"
-echo "/dev/root 60000000 1 ${DF_AVAIL_KB:-50000000} 1% /"
+echo "/dev/root 60000000 1 ${DF_AVAIL_KB:-50000000} ${DF_USED_PCT:-1}% /"
 EOF
 chmod +x "$TMP/bin/docker" "$TMP/bin/df"
 
@@ -74,7 +74,7 @@ d="$TMP/nightly"; mkdir -p "$d/scripts"
 printf '#!/usr/bin/env bash\necho retention >> "%s/order"; exit "${RET_RC:-0}"\n' "$d" > "$d/scripts/pg-retention.sh"
 printf '#!/usr/bin/env bash\necho backup >> "%s/order"\n' "$d" > "$d/scripts/backup-pg.sh"
 chmod +x "$d/scripts/"*.sh
-nightly() { INNGEST_DIR="$d" NIGHTLY_LOCK="$d/lock" RETENTION_LOG="$d/r.log" BACKUP_LOG="$d/b.log" bash "$ROOT/scripts/nightly-maintenance.sh"; }
+nightly() { PATH="$TMP/bin:$PATH" INNGEST_DIR="$d" NIGHTLY_LOCK="$d/lock" RETENTION_LOG="$d/r.log" BACKUP_LOG="$d/b.log" bash "$ROOT/scripts/nightly-maintenance.sh"; }
 nightly >/dev/null
 [ "$(tr '\n' ' ' < "$d/order")" = "retention backup " ] || fail "order was: $(cat "$d/order")"
 rm -f "$d/order"
@@ -89,5 +89,49 @@ grep -q 'remove_cron /opt/inngest/scripts/backup-pg.sh' "$b" || fail "old backup
 grep -q 'remove_cron /opt/inngest/scripts/pg-retention.sh' "$b" || fail "old retention line not removed"
 ! grep -q 'ensure_cron /opt/inngest/scripts/backup-pg.sh\|ensure_cron /opt/inngest/scripts/pg-retention.sh' "$b" || fail "old lines still installed"
 pass "bootstrap installs one nightly line"
+
+# 7-10. The status JSON the cockpit reads (FACT-2353): written at the end of every run.
+st="$d/status/nightly.json"
+jget() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); [v := v[k] for k in sys.argv[2:]]; print(json.dumps(v))' "$st" "$@"; }
+mkdir -p "$d/backups"
+printf 'older' > "$d/backups/inngest-20261208-030000.sql.gz"; touch -t 202612080300 "$d/backups/inngest-20261208-030000.sql.gz"
+printf 'newest-dump' > "$d/backups/inngest-20261209-030000.sql.gz"; touch -t 202612090300 "$d/backups/inngest-20261209-030000.sql.gz"
+DF_USED_PCT=87 nightly >/dev/null
+[ -f "$st" ] || fail "status JSON not written"
+[ "$(jget schema)" = 1 ] || fail "schema: $(cat "$st")"
+[ "$(jget disk used_pct)" = 87 ] || fail "disk used_pct: $(cat "$st")"
+[ "$(jget disk mount)" = '"/"' ] || fail "disk mount: $(cat "$st")"
+[ "$(jget nightly exit)" = 0 ] || fail "exit: $(cat "$st")"
+[ "$(jget dumps count)" = 2 ] || fail "dump count: $(cat "$st")"
+[ "$(jget dumps newest)" = '"inngest-20261209-030000.sql.gz"' ] || fail "newest: $(cat "$st")"
+[ "$(jget dumps newest_bytes)" = 11 ] || fail "newest_bytes: $(cat "$st")"
+[[ "$(jget nightly started_at)" =~ ^\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\"$ ]] || fail "started_at: $(cat "$st")"
+[ "$(jget nightly finished_at)" = "$(jget written_at)" ] || fail "written_at must be the finish time"
+[ -z "$(find "$d/status" -name '.*')" ] || fail "temp file left behind"
+pass "status JSON: disk %, nightly start/end/exit, dump count and newest size"
+
+if RET_RC=3 nightly >/dev/null; then fail "a failed retention must exit non-zero"; fi
+[ "$(jget nightly exit)" = 3 ] || fail "a failed night must record its exit: $(cat "$st")"
+pass "status JSON records a non-zero exit"
+
+rm -f "$d"/backups/*
+nightly >/dev/null
+[ "$(jget dumps count)" = 0 ] && [ "$(jget dumps newest)" = null ] && [ "$(jget dumps newest_bytes)" = 0 ] \
+  || fail "no dumps must read as count 0, newest null: $(cat "$st")"
+pass "status JSON with no dumps"
+
+before="$(cat "$st")"
+exec 8>"$d/lock"; flock -n 8 || fail "test could not take the lock"
+out=$(DF_USED_PCT=99 nightly)
+exec 8>&-
+[[ "$out" == *"skipping"* ]] || fail "a held lock must skip: $out"
+[ "$(cat "$st")" = "$before" ] || fail "a skipped night must not rewrite the status"
+pass "a skipped night leaves the last status alone"
+
+# 11. The status survives a deploy and reaches Caddy read-only.
+grep -q "exclude 'status/'" "$ROOT/scripts/install.sh" || fail "install.sh rsync --delete would wipe status/"
+grep -q 'mkdir -p .*status' "$ROOT/scripts/remote-bootstrap.sh" || fail "bootstrap must create status/"
+grep -q '\./status:/srv/status:ro' "$ROOT/docker-compose.yml" || fail "caddy must mount status/ read-only"
+pass "status/ survives install and is mounted read-only"
 
 echo "all nightly tests passed"

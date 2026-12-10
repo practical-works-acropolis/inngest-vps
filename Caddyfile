@@ -6,6 +6,13 @@
 # B) Orange-cloud + Full (strict): comment out the auto-TLS block and use the certs block
 #    at the bottom (mount ./certs from Cloudflare Origin CA).
 
+# The nightly status file, read-only (FACT-2353). file_server answers GET and HEAD only.
+(status_file) {
+	root * /srv/status
+	rewrite * /nightly.json
+	file_server
+}
+
 {$INNGEST_DOMAIN:inngest.example.com} {
 	encode gzip
 
@@ -36,6 +43,31 @@
 		path /metrics
 		header Authorization "Bearer {$INNGEST_METRICS_BEARER:unset-inngest-metrics-bearer-denies-all}"
 		expression `{env.INNGEST_METRICS_BEARER} != ""`
+	}
+
+	# Nightly status (FACT-2353): scripts/nightly-maintenance.sh writes status/nightly.json
+	# (disk used %, last night's start/end/exit, dump count and newest size; no secrets), and
+	# compose mounts that directory read-only at /srv/status. Gated like GET /metrics: the
+	# metrics-only bearer, the operator bearer (what the factory door already holds), or the
+	# dashboard login. Served from disk, never proxied. Same closed-when-unset shapes.
+	@status_bearer {
+		method GET
+		header Authorization "Bearer {$INNGEST_METRICS_BEARER:unset-inngest-metrics-bearer-denies-all}"
+		expression `{env.INNGEST_METRICS_BEARER} != ""`
+	}
+	handle /status.json {
+		route {
+			handle @status_bearer {
+				import status_file
+			}
+			handle @operator_bearer {
+				import status_file
+			}
+			basic_auth {
+				{$INNGEST_DASHBOARD_USER:unset-dashboard-user-denies-all} {$INNGEST_DASHBOARD_HASH:$2a$14$lYXQWjF7cnjexf45C3faHOZ8EhTH.ZBoTwsKKvvqJKO57lWiQzOCC}
+			}
+			import status_file
+		}
 	}
 
 	# /mcp (v1.40+) hands out MCP sessions with no credentials, and its tools include
@@ -119,7 +151,7 @@ http://:8081 {
 
 	# Dashboard routes only. Worker/SDK routes, the MCP server (exact /mcp; /mcp/setup is an
 	# SPA page), pprof and metrics stay on inngest.<zone> behind their own credentials.
-	@not_dashboard path /mcp /debug /debug/* /metrics /e /e/* /fn/* /v0/connect /v0/connect/* /v0/runs/* /v1/* /dev/traces
+	@not_dashboard path /mcp /debug /debug/* /metrics /status.json /e /e/* /fn/* /v0/connect /v0/connect/* /v0/runs/* /v1/* /dev/traces
 
 	# `route` keeps this order literal (Caddy would otherwise strip the header before the check).
 	route {

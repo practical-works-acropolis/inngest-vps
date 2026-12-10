@@ -8,5 +8,6 @@ terraform/aws/terraform.tfstate.*
 terraform/aws/terraform.tfvars
 certs/
 backups/
+status/
 rotate.conf
 .env.bak.*

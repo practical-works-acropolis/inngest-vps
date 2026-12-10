@@ -8,7 +8,7 @@ if ! command -v docker >/dev/null 2>&1; then
   curl -fsSL https://get.docker.com | sh
 fi
 
-mkdir -p backups scripts
+mkdir -p backups scripts status
 
 dc() {
   if docker info >/dev/null 2>&1; then

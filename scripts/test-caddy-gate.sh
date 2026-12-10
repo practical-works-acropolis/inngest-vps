@@ -77,6 +77,12 @@ for p in (8288, 8289):
 threading.Event().wait()
 PY
 
+# What nightly-maintenance.sh writes (FACT-2353), served at GET /status.json.
+mkdir -p "${TMP}/status"
+printf '{"schema":1,"disk":{"used_pct":42}}\n' >"${TMP}/status/nightly.json"
+printf 'not-served' >"${TMP}/status/.nightly.json.tmp"
+chmod 755 "${TMP}" "${TMP}/status"; chmod 644 "${TMP}/status/"*
+
 docker network create "$NET" >/dev/null
 docker run -d --name "${NET}-inngest" --network "$NET" --network-alias inngest \
   -v "${TMP}/stub.py:/stub.py:ro" "$PY_IMAGE" python /stub.py >/dev/null
@@ -96,13 +102,13 @@ check() {  # check <want-code> <want-body-prefix|-> <label> <curl args...>
 
 start_caddy() {  # start_caddy <env args...>
   docker rm -f "${NET}-caddy" >/dev/null 2>&1 || true
-  docker run --rm --network "$NET" -v "${ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  docker run --rm --network "$NET" -v "${ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro" -v "${TMP}/status:/srv/status:ro" \
     -e INNGEST_DOMAIN="http://:8080" "$@" "$CADDY_IMAGE" \
     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"${TMP}/validate.log" 2>&1 \
     || { cat "${TMP}/validate.log"; echo "caddy validate FAILED"; exit 1; }
   echo "  ok   caddy validate"
   docker run -d --name "${NET}-caddy" --network "$NET" -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${UI_PORT}:8081" \
-    -v "${ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro" -e INNGEST_DOMAIN="http://:8080" "$@" \
+    -v "${ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro" -v "${TMP}/status:/srv/status:ro" -e INNGEST_DOMAIN="http://:8080" "$@" \
     "$CADDY_IMAGE" >/dev/null
   for _ in $(seq 1 50); do
     curl -s -o /dev/null --max-time 1 "http://127.0.0.1:${PORT}/health" && return 0
@@ -166,6 +172,7 @@ ui_matrix() {
   check 404 - "ui: JWT POST /mcp (MCP server stays on the API host)" -X POST "${JWT[@]}" "$U/mcp"
   check 404 - "ui: JWT GET /debug/pprof/"                        "${JWT[@]}" "$U/debug/pprof/"
   check 404 - "ui: JWT GET /metrics"                             "${JWT[@]}" "$U/metrics"
+  check 404 - "ui: JWT GET /status.json"                         "${JWT[@]}" "$U/status.json"
   check 404 - "ui: JWT POST /e/key (events stay on the API host)" -X POST "${JWT[@]}" "$U/e/somekey"
   check 404 - "ui: JWT POST /fn/register"                        -X POST "${JWT[@]}" "$U/fn/register"
   check 404 - "ui: JWT GET /v0/connect (no WebSocket here)"     "${JWT[@]}" "$U/v0/connect"
@@ -206,6 +213,18 @@ check 401 - "metrics bearer POST /invoke/fn"                 -X POST -H @"${TMP}
 check 401 - "metrics bearer GET /debug/pprof/"               -H @"${TMP}/metrics-bearer.hdr" "$B/debug/pprof/"
 check 401 - "metrics bearer POST /mcp"                       -X POST -H @"${TMP}/metrics-bearer.hdr" "$B/mcp"
 check 401 - "public sentinel metrics bearer GET /metrics"    -H @"${TMP}/sentinel-metrics-bearer.hdr" "$B/metrics"
+# Nightly status JSON (FACT-2353): the metrics bearer reads the file and nothing proxies it.
+check 200 '{"schema":1' "metrics bearer GET /status.json (served from /srv/status)" -H @"${TMP}/metrics-bearer.hdr" "$B/status.json"
+check 401 - "anonymous  GET  /status.json"                  "$B/status.json"
+check 401 - "wrong bearer GET /status.json"                 -H @"${TMP}/wrong-bearer.hdr" "$B/status.json"
+check 401 - "public sentinel metrics bearer GET /status.json" -H @"${TMP}/sentinel-metrics-bearer.hdr" "$B/status.json"
+check 401 - "metrics bearer POST /status.json (GET only)"   -X POST -H @"${TMP}/metrics-bearer.hdr" "$B/status.json"
+check 200 '{"schema":1' "signing-key bearer GET /status.json (as /metrics)" -H @"${TMP}/bearer.hdr" "$B/status.json"
+check 200 '{"schema":1' "basic GET /status.json (as /metrics)"      -K "${TMP}/basic.curlrc" "$B/status.json"
+check 401 - "wrong basic GET /status.json"                  -K "${TMP}/wrong-basic.curlrc" "$B/status.json"
+check 401 - "MCP bearer GET /status.json"                   -H @"${TMP}/mcp-bearer.hdr" "$B/status.json"
+check 401 - "public sentinel bearer GET /status.json"       -H @"${TMP}/sentinel-bearer.hdr" "$B/status.json"
+check 401 - "metrics bearer GET /.nightly.json.tmp"         -H @"${TMP}/metrics-bearer.hdr" "$B/.nightly.json.tmp"
 check 401 - "anonymous  GET  /invoke/fn"                    "$B/invoke/fn"
 check 401 - "anonymous  GET  /debug/pprof/profile"          "$B/debug/pprof/profile?seconds=1"
 check 401 - "anonymous  GET  /v0/connectx (not a prefix)"   "$B/v0/connectx"
@@ -225,6 +244,10 @@ start_caddy -e INNGEST_SIGNING_KEY= -e INNGEST_MCP_BEARER= -e INNGEST_METRICS_BE
 check 401 - "anonymous  GET  /metrics"                      "$B/metrics"
 check 401 - "public sentinel metrics bearer GET /metrics"   -H @"${TMP}/sentinel-metrics-bearer.hdr" "$B/metrics"
 check 401 - "'Bearer ' (empty) GET /metrics"                -H 'Authorization: Bearer ' "$B/metrics"
+check 401 - "public sentinel metrics bearer GET /status.json" -H @"${TMP}/sentinel-metrics-bearer.hdr" "$B/status.json"
+check 401 - "'Bearer ' (empty) GET /status.json"            -H 'Authorization: Bearer ' "$B/status.json"
+check 401 - "public sentinel bearer GET /status.json"       -H @"${TMP}/sentinel-bearer.hdr" "$B/status.json"
+check 401 - "sentinel basic user GET /status.json"          -K "${TMP}/sentinel-basic.curlrc" "$B/status.json"
 check 401 - "anonymous  POST /v0/gql query"                 "${GQL[@]}" "$B/v0/gql"
 check 401 - "anonymous  GET  /v0/gql query"                --get --data-urlencode 'query={ apps { name } }' "$B/v0/gql"
 check 401 - "anonymous  GET  /v0/gql bare"                 "$B/v0/gql"
@@ -241,6 +264,7 @@ echo "== credentials ABSENT from the environment (sentinel defaults apply) =="
 # is what keeps a caller who sends that sentinel out.
 start_caddy
 check 401 - "public sentinel metrics bearer GET /metrics"   -H @"${TMP}/sentinel-metrics-bearer.hdr" "$B/metrics"
+check 401 - "public sentinel metrics bearer GET /status.json" -H @"${TMP}/sentinel-metrics-bearer.hdr" "$B/status.json"
 check 401 - "public sentinel bearer POST /v0/gql"           "${GQL[@]}" -H @"${TMP}/sentinel-bearer.hdr" "$B/v0/gql"
 
 echo "== docker compose passes a single-quoted bcrypt hash through literally =="
