@@ -12,9 +12,12 @@ The deployment guards have a credential-free shell test. Run it from the reposit
 
 ```bash
 ./scripts/deploy-config.test.sh
+./scripts/compose-images.test.sh
 ```
 
 It exercises both sync modes with command stubs, verifies that Fly mode does not invoke SSH or rsync, verifies that an ambient `FLY_APP_NAME` does not redirect the default Lightsail mode, and verifies that an invalid Supabase schema or missing `sslmode=require` fails before `flyctl` is called.
+
+`compose-images.test.sh` fails on any floating image tag in `docker-compose.yml` (HOMEINFRA-913). Caddy, Postgres and Redis are pinned by digest, so `docker compose pull` on a deploy never fetches a new build. Bump a digest on purpose, in its own PR: changing an image reference recreates that container, and recreating Postgres or Redis interrupts every app for about two minutes.
 
 ## How this compares to Inngest's deployment options
 

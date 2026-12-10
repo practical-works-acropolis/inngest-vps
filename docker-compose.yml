@@ -5,7 +5,8 @@
 
 services:
   caddy:
-    image: caddy:2-alpine
+    # Pinned by digest (HOMEINFRA-913): a floating tag lets any deploy pull a new build and recreate the container.
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     environment:
       INNGEST_DOMAIN: ${INNGEST_DOMAIN:-inngest.example.com}
@@ -119,7 +120,9 @@ services:
         max-file: "3"
 
   postgres:
-    image: postgres:17-alpine
+    # Pinned by digest (HOMEINFRA-913). On 2026-12-10 a deploy pulled a new postgres:17-alpine and restarted
+    # the database under a running Inngest (2-minute outage, 12 failed cron runs). Bump on purpose, in its own PR.
+    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
     restart: unless-stopped
     # Sized for the 512M cap below on a 2 GB SSD box (stock Postgres assumes far less):
     # the planner assumes ~384MB of cache, sorts behind the runs list get 8MB before
@@ -154,7 +157,8 @@ services:
         max-file: "3"
 
   redis:
-    image: redis:7-alpine
+    # Pinned by digest (HOMEINFRA-913), for the same reason as postgres.
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     restart: unless-stopped
     command: redis-server --save 60 1 --loglevel warning
     volumes:
