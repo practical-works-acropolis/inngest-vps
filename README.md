@@ -316,7 +316,7 @@ Nightly job on the VPS, installed by `remote-bootstrap.sh` on every deploy: `scr
 1. `scripts/pg-retention.sh`: deletes run history for runs that **finished** more than 7 days ago, following Inngest's self-hosting runbook (`docs/POSTGRES_RETENTION.md` in inngest/inngest). Self-hosted Inngest never truncates history on its own, and the runs list slows as it grows. In-flight runs are never touched. Log: `/var/log/inngest-pg-retention.log`.
 2. `scripts/backup-pg.sh`: Postgres dump. The dumps share the database's disk, so it keeps **2** (tonight's and last night's), prunes before it dumps, refuses to dump when free space is short, and writes to a partial file first so a failed dump never replaces a good one. Log: `/var/log/inngest-pg-backup.log`.
 
-The dumps are still on the box, so they do not survive losing the disk. An off-box copy is open on HOMEINFRA-912.
+The dumps are still on the box, so they do not survive losing the disk. The off-box copy to house MinIO is HOMEINFRA-917.
 
 ## Project layout
 
