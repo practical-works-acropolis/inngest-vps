@@ -31,6 +31,10 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+      # Nightly status JSON, served at GET /status.json behind the metrics bearer (FACT-2353).
+      # A directory, not the file: the script replaces the file by rename, which a file bind
+      # mount would never see.
+      - ./status:/srv/status:ro
       # Optional: mount Cloudflare origin cert for Full (strict) behind orange cloud
       # - ./certs:/certs:ro
     depends_on:

@@ -220,6 +220,7 @@ Inngest serves its dashboard and its GraphQL API (`/v0/gql`) with no authenticat
 |---|---|
 | `/e/*`, `/fn/*`, `/v0/connect`, `/v0/connect/*`, `/v0/runs/*`, `/v0/telemetry`, `/v1/*`, `/api/v2/*`, `/v2/*`, `/health`, `/dev`, `/dev/*` | Anyone. The server authenticates these itself. |
 | `/mcp`, `/mcp/*` | `Authorization: Bearer $INNGEST_MCP_BEARER` only (see above) |
+| `GET /status.json` | Same as `/metrics`: the metrics bearer, the operator bearer or basic auth. The nightly status file (below), served from disk, never proxied |
 | `GET /metrics` (exact path) | Also `Authorization: Bearer $INNGEST_METRICS_BEARER`, a scrape-only credential (below). The operator bearer and basic auth still work. |
 | Everything else: `/`, every dashboard route and asset, `/v0`, `/v0/gql`, `/invoke/*`, `/debug/*`, `/metrics` | `Authorization: Bearer $INNGEST_SIGNING_KEY` (machines) **or** basic auth `INNGEST_DASHBOARD_USER` / `INNGEST_DASHBOARD_HASH` (humans) |
 
@@ -312,6 +313,14 @@ The audit artifact contains timestamps, method, operation indicator, path, statu
 **Test the gate** locally or in CI (needs docker and curl): `./scripts/test-caddy-gate.sh`. It runs `caddy validate`, then a curl matrix against the real `Caddyfile` with a stub upstream, with credentials set and with them unset. The matrix includes anonymous bare and URL-encoded query-form GETs plus JSON POSTs to `/v0/gql`, and proves authenticated machine access still reaches the upstream without forwarding the credential. It also sends a real WebSocket upgrade to `/v0/connect` and checks that it reaches the gateway port with its `Upgrade` header.
 
 Nightly job on the VPS, installed by `remote-bootstrap.sh` on every deploy: `scripts/nightly-maintenance.sh` at 03:00 runs the two steps below one after the other, never side by side, and skips a night if the previous one is still running. Log: `/var/log/inngest-nightly.log`. Tests: `./scripts/nightly.test.sh`, and `./scripts/cron.test.sh` for the crontab install (`scripts/lib/cron.sh`).
+
+At the end of every night it writes `status/nightly.json`, which Caddy serves at `GET /status.json`, gated like `/metrics`, for the cockpit's Systems screen (FACT-2353). No secrets, numbers and timestamps only:
+
+```json
+{"schema":1,"written_at":"2026-12-10T05:12:44Z","disk":{"mount":"/","used_pct":61},"nightly":{"started_at":"2026-12-10T03:00:01Z","finished_at":"2026-12-10T05:12:44Z","exit":0},"dumps":{"count":2,"newest":"inngest-20261210-041502.sql.gz","newest_bytes":2251799813}}
+```
+
+A skipped night (previous run still holding the lock) leaves the last file alone, so its age is the alarm. Until the first night after a deploy, `/status.json` answers 404.
 
 1. `scripts/pg-retention.sh`: deletes run history for runs that **finished** more than 7 days ago, following Inngest's self-hosting runbook (`docs/POSTGRES_RETENTION.md` in inngest/inngest). Self-hosted Inngest never truncates history on its own, and the runs list slows as it grows. In-flight runs are never touched. Log: `/var/log/inngest-pg-retention.log`.
 2. `scripts/backup-pg.sh`: Postgres dump. The dumps share the database's disk, so it keeps **2** (tonight's and last night's), prunes before it dumps, refuses to dump when free space is short, and writes to a partial file first so a failed dump never replaces a good one. Log: `/var/log/inngest-pg-backup.log`.

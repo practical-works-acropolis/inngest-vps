@@ -129,6 +129,7 @@ rsync -avz --delete \
   --exclude 'inngest.yaml' \
   --exclude 'certs/' \
   --exclude 'backups/' \
+  --exclude 'status/' \
   --exclude '.git/' \
   --exclude '.setup.local' \
   --exclude 'terraform/' \
