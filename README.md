@@ -311,10 +311,12 @@ The audit artifact contains timestamps, method, operation indicator, path, statu
 
 **Test the gate** locally or in CI (needs docker and curl): `./scripts/test-caddy-gate.sh`. It runs `caddy validate`, then a curl matrix against the real `Caddyfile` with a stub upstream, with credentials set and with them unset. The matrix includes anonymous bare and URL-encoded query-form GETs plus JSON POSTs to `/v0/gql`, and proves authenticated machine access still reaches the upstream without forwarding the credential. It also sends a real WebSocket upgrade to `/v0/connect` and checks that it reaches the gateway port with its `Upgrade` header.
 
-Nightly jobs on the VPS, installed by `remote-bootstrap.sh` on every deploy:
+Nightly job on the VPS, installed by `remote-bootstrap.sh` on every deploy: `scripts/nightly-maintenance.sh` at 03:00 runs the two steps below one after the other, never side by side, and skips a night if the previous one is still running. Log: `/var/log/inngest-nightly.log`. Tests: `./scripts/nightly.test.sh`.
 
-- `scripts/backup-pg.sh` (03:00): Postgres dump, kept 14 days.
-- `scripts/pg-retention.sh` (03:30): deletes run history for runs that **finished** more than 14 days ago, following Inngest's self-hosting runbook (`docs/POSTGRES_RETENTION.md` in inngest/inngest). Self-hosted Inngest never truncates history on its own, and the runs list slows as it grows. In-flight runs are never touched. Log: `/var/log/inngest-pg-retention.log`.
+1. `scripts/pg-retention.sh`: deletes run history for runs that **finished** more than 7 days ago, following Inngest's self-hosting runbook (`docs/POSTGRES_RETENTION.md` in inngest/inngest). Self-hosted Inngest never truncates history on its own, and the runs list slows as it grows. In-flight runs are never touched. Log: `/var/log/inngest-pg-retention.log`.
+2. `scripts/backup-pg.sh`: Postgres dump. The dumps share the database's disk, so it keeps **2** (tonight's and last night's), prunes before it dumps, refuses to dump when free space is short, and writes to a partial file first so a failed dump never replaces a good one. Log: `/var/log/inngest-pg-backup.log`.
+
+The dumps are still on the box, so they do not survive losing the disk. An off-box copy is open on HOMEINFRA-912.
 
 ## Project layout
 
