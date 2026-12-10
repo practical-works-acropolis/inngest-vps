@@ -130,6 +130,7 @@ rsync -avz --delete \
   --exclude 'certs/' \
   --exclude 'backups/' \
   --exclude 'status/' \
+  --exclude '.deploy-state/' \
   --exclude '.git/' \
   --exclude '.setup.local' \
   --exclude 'terraform/' \
@@ -137,7 +138,11 @@ rsync -avz --delete \
 
 rsync -avz "${ENV_FILE}" "${HOST}:${REMOTE_DIR}/.env"
 
-ssh "${SSH_OPTS[@]}" "$HOST" "bash ${REMOTE_DIR}/scripts/remote-bootstrap.sh"
+# A deploy that would recreate postgres or redis stops on the box unless this is 1 (HOMEINFRA-933).
+allow_db=0
+if [[ "${INSTALL_ALLOW_DB_RESTART:-}" == 1 ]]; then allow_db=1; fi
+# shellcheck disable=SC2029 # expanded here on purpose: allow_db is only ever 0 or 1
+ssh "${SSH_OPTS[@]}" "$HOST" "INSTALL_ALLOW_DB_RESTART=${allow_db} bash ${REMOTE_DIR}/scripts/remote-bootstrap.sh"
 
 echo "INNGEST_LIGHTSAIL_IP=${IP}" >"${ROOT}/.setup.local"
 

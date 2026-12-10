@@ -13,11 +13,14 @@ The deployment guards have a credential-free shell test. Run it from the reposit
 ```bash
 ./scripts/deploy-config.test.sh
 ./scripts/compose-images.test.sh
+./scripts/remote-bootstrap.test.sh
 ```
 
 It exercises both sync modes with command stubs, verifies that Fly mode does not invoke SSH or rsync, verifies that an ambient `FLY_APP_NAME` does not redirect the default Lightsail mode, and verifies that an invalid Supabase schema or missing `sslmode=require` fails before `flyctl` is called.
 
 `compose-images.test.sh` fails on any floating image tag in `docker-compose.yml` (HOMEINFRA-913). Caddy, Postgres and Redis are pinned by digest, so `docker compose pull` on a deploy never fetches a new build. Bump a digest on purpose, in its own PR: changing an image reference recreates that container, and recreating Postgres or Redis interrupts every app for about two minutes.
+
+`remote-bootstrap.test.sh` stubs docker and curl and walks the deploy cases below (HOMEINFRA-933): no change, Caddyfile only, a postgres/redis recreate with and without `INSTALL_ALLOW_DB_RESTART=1`, an invalid Caddyfile, an unreadable dry-run plan, and `/health` other than 200.
 
 ## How this compares to Inngest's deployment options
 
@@ -198,7 +201,7 @@ Memory limits in `docker-compose.yml` (~1.75 GB for containers). Default `INNGES
 
 **A) Grey-cloud DNS (default)** — Caddy obtains Let's Encrypt certs automatically. Set `INNGEST_DOMAIN` in `.env`.
 
-**B) Orange-cloud + origin cert** — See comments in `Caddyfile`; mount Cloudflare origin certs under `./certs/`.
+**B) Orange-cloud + origin cert** — See comments in `caddy/Caddyfile`; mount Cloudflare origin certs under `./certs/`.
 
 ## Terraform
 
@@ -248,7 +251,7 @@ sudo docker compose up -d --force-recreate caddy
 - `/api/v2/*` and the alias `/v2/*`: signing key. `/api/v2/operations` is a read-only catalog.
 - `/health`: anonymous liveness. `/dev`: signing key. `/dev/traces` is an anonymous OTLP intake that was already public and is left as it was.
 
-A route missing from the list fails closed: the SDK would get a basic-auth `401`, never an open door. If an Inngest upgrade adds an SDK route, add it to `@sdk` in the `Caddyfile` and to `scripts/test-caddy-gate.sh`.
+A route missing from the list fails closed: the SDK would get a basic-auth `401`, never an open door. If an Inngest upgrade adds an SDK route, add it to `@sdk` in `caddy/Caddyfile` and to `scripts/test-caddy-gate.sh`.
 
 **Logging into the dashboard.** Open `https://$INNGEST_DOMAIN/`. The browser asks for a username and password once and reuses them for the SPA's `/v0/gql` calls. To set or change the login:
 
@@ -284,6 +287,8 @@ Start or restart the tunnel: `sudo docker compose --profile dashboard-access up 
 
 `install.sh` copies the local `.env` over the VPS's, so an edit made only on the VPS is lost on the next deploy. Before it copies anything it compares the two files by hash and prints names only (HOMEINFRA-229). Names the local file adds go through. A name the copy would delete or change stops the deploy, and so does a missing local `.env` when the VPS already has one, because `ensure_env` would mint new keys. `INSTALL_ENV_OVERWRITE=1` is the deliberate override. Tested by `./scripts/install-env-guard.test.sh` (stubbed ssh, no host needed).
 
+**What a deploy restarts (HOMEINFRA-933).** `remote-bootstrap.sh` touches only what changed. It runs `docker compose up -d --dry-run` first and prints the plan (`Plan: recreate [...], create [...]`). A plan that recreates `postgres` or `redis` stops the deploy before any container changes, because that drops every app's Inngest connection for about two minutes; rerun with `INSTALL_ALLOW_DB_RESTART=1 ./scripts/install.sh <ip>` when the restart is deliberate. Any compose edit to those services, or a new image digest, recreates them. `caddy/Caddyfile` is validated in a one-off caddy container (`docker compose run --rm --no-deps caddy caddy validate`) before anything changes, so an invalid file fails the deploy and the old config keeps serving. A Caddyfile change on a caddy that is not being recreated goes live with `caddy reload` inside the running container. The last file caddy loaded is kept in `.deploy-state/Caddyfile.applied` on the box. The deploy ends with `Recreated: ... Created: ... Reloaded: ...` and requires `https://<domain>/health` through Caddy to answer 200 (only a warning on a fresh provision, where caddy is created and may still be waiting on DNS or its certificate).
+
 **Access-log audit for anonymous GraphQL writes.** After each deployment, record the deployment time or commit and inspect the Caddy JSON access log from that time through now. This is a read-only audit; do not copy `.env`, headers, request bodies, or response bodies into the record. The log filter removes `Authorization` before output. From the VPS, use the service's configured Docker log retention window:
 
 ```bash
@@ -313,7 +318,7 @@ awk -F '\t' 'NF { counts[$2 "\t" $3 "\t" $5]++ }
 
 The audit artifact contains timestamps, method, operation indicator, path, status, and remote IP only. Delete it after the card records the counts and finding.
 
-**Test the gate** locally or in CI (needs docker and curl): `./scripts/test-caddy-gate.sh`. It runs `caddy validate`, then a curl matrix against the real `Caddyfile` with a stub upstream, with credentials set and with them unset. The matrix includes anonymous bare and URL-encoded query-form GETs plus JSON POSTs to `/v0/gql`, and proves authenticated machine access still reaches the upstream without forwarding the credential. It also sends a real WebSocket upgrade to `/v0/connect` and checks that it reaches the gateway port with its `Upgrade` header.
+**Test the gate** locally or in CI (needs docker and curl): `./scripts/test-caddy-gate.sh`. It runs `caddy validate`, then a curl matrix against the real `caddy/Caddyfile` with a stub upstream, with credentials set and with them unset. The matrix includes anonymous bare and URL-encoded query-form GETs plus JSON POSTs to `/v0/gql`, and proves authenticated machine access still reaches the upstream without forwarding the credential. It also sends a real WebSocket upgrade to `/v0/connect` and checks that it reaches the gateway port with its `Upgrade` header.
 
 Nightly job on the VPS, installed by `remote-bootstrap.sh` on every deploy: `scripts/nightly-maintenance.sh` at 03:00 runs the two steps below one after the other, never side by side, and skips a night if the previous one is still running. Log: `/var/log/inngest-nightly.log`. Tests: `./scripts/nightly.test.sh`, and `./scripts/cron.test.sh` for the crontab install (`scripts/lib/cron.sh`).
 
@@ -337,7 +342,7 @@ inngest-vps/
 ├── docker-compose.yml      # Lightsail Inngest + Postgres + Redis + Caddy
 ├── fly.toml.example       # Fly app config (copy to fly.toml)
 ├── Dockerfile             # Fly Inngest image with poll config
-├── Caddyfile
+├── caddy/Caddyfile         # mounted as a directory, so a deploy can reload it in place
 ├── inngest.yaml.example    # generated → inngest.yaml (gitignored)
 ├── sync-apps.conf.example  # copy → sync-apps.conf (gitignored)
 ├── scripts/

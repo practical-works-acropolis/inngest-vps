@@ -102,13 +102,13 @@ check() {  # check <want-code> <want-body-prefix|-> <label> <curl args...>
 
 start_caddy() {  # start_caddy <env args...>
   docker rm -f "${NET}-caddy" >/dev/null 2>&1 || true
-  docker run --rm --network "$NET" -v "${ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro" -v "${TMP}/status:/srv/status:ro" \
+  docker run --rm --network "$NET" -v "${ROOT}/caddy:/etc/caddy:ro" -v "${TMP}/status:/srv/status:ro" \
     -e INNGEST_DOMAIN="http://:8080" "$@" "$CADDY_IMAGE" \
     caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"${TMP}/validate.log" 2>&1 \
     || { cat "${TMP}/validate.log"; echo "caddy validate FAILED"; exit 1; }
   echo "  ok   caddy validate"
   docker run -d --name "${NET}-caddy" --network "$NET" -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${UI_PORT}:8081" \
-    -v "${ROOT}/Caddyfile:/etc/caddy/Caddyfile:ro" -v "${TMP}/status:/srv/status:ro" -e INNGEST_DOMAIN="http://:8080" "$@" \
+    -v "${ROOT}/caddy:/etc/caddy:ro" -v "${TMP}/status:/srv/status:ro" -e INNGEST_DOMAIN="http://:8080" "$@" \
     "$CADDY_IMAGE" >/dev/null
   for _ in $(seq 1 50); do
     curl -s -o /dev/null --max-time 1 "http://127.0.0.1:${PORT}/health" && return 0

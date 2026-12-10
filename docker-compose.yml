@@ -29,7 +29,9 @@ services:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # A directory, not the file: rsync replaces caddy/Caddyfile by rename, which a file bind
+      # mount never sees, so a deploy could not `caddy reload` it in place (HOMEINFRA-933).
+      - ./caddy:/etc/caddy:ro
       - caddy_data:/data
       - caddy_config:/config
       # Nightly status JSON, served at GET /status.json behind the metrics bearer (FACT-2353).
