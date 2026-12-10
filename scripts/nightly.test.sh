@@ -129,7 +129,7 @@ exec 8>&-
 pass "a skipped night leaves the last status alone"
 
 # 11. The status survives a deploy and reaches Caddy read-only.
-grep -q "exclude 'status/'" "$ROOT/scripts/install.sh" || fail "install.sh rsync --delete would wipe status/"
+grep -qx 'status/' "$ROOT/scripts/deploy-excludes.txt" || fail "the deploy's rsync --delete would wipe status/"
 grep -q 'mkdir -p .*status' "$ROOT/scripts/remote-bootstrap.sh" || fail "bootstrap must create status/"
 grep -q '\./status:/srv/status:ro' "$ROOT/docker-compose.yml" || fail "caddy must mount status/ read-only"
 pass "status/ survives install and is mounted read-only"

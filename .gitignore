@@ -11,3 +11,4 @@ backups/
 status/
 rotate.conf
 .env.bak.*
+.deploy-state/

@@ -121,23 +121,23 @@ if [[ -z "${QUIET:-}" ]]; then
   echo "→ ${HOST}:${REMOTE_DIR}"
 fi
 
-ssh "${SSH_OPTS[@]}" "$HOST" "sudo mkdir -p ${REMOTE_DIR} && sudo chown -R \$(whoami):\$(whoami) ${REMOTE_DIR} 2>/dev/null || true"
+# The tree and .env land in a staging dir first; remote-bootstrap.sh plans, guards and validates
+# against it and only then publishes it over ${REMOTE_DIR}, so a refused deploy leaves the live
+# tree and .env untouched (HOMEINFRA-933). Seeded from the live tree so the push stays incremental.
+STAGE_DIR="${REMOTE_DIR}/.deploy-state/next"
+EXCLUDES="${ROOT}/scripts/deploy-excludes.txt"
+# shellcheck disable=SC2029 # REMOTE_DIR and STAGE_DIR are this script's constants
+ssh "${SSH_OPTS[@]}" "$HOST" "sudo mkdir -p ${REMOTE_DIR} && { sudo chown -R \$(whoami):\$(whoami) ${REMOTE_DIR} 2>/dev/null || true; } && mkdir -p ${STAGE_DIR} && rsync -a --delete --exclude-from=- ${REMOTE_DIR}/ ${STAGE_DIR}/" <"$EXCLUDES"
 
-rsync -avz --delete \
-  --exclude '.env' \
-  --exclude 'sync-apps.conf' \
-  --exclude 'inngest.yaml' \
-  --exclude 'certs/' \
-  --exclude 'backups/' \
-  --exclude 'status/' \
-  --exclude '.git/' \
-  --exclude '.setup.local' \
-  --exclude 'terraform/' \
-  "${ROOT}/" "${HOST}:${REMOTE_DIR}/"
+rsync -avz --delete --exclude-from="$EXCLUDES" "${ROOT}/" "${HOST}:${STAGE_DIR}/"
 
-rsync -avz "${ENV_FILE}" "${HOST}:${REMOTE_DIR}/.env"
+rsync -avz "${ENV_FILE}" "${HOST}:${STAGE_DIR}/.env"
 
-ssh "${SSH_OPTS[@]}" "$HOST" "bash ${REMOTE_DIR}/scripts/remote-bootstrap.sh"
+# A deploy that would recreate postgres or redis stops on the box unless this is 1.
+allow_db=0
+if [[ "${INSTALL_ALLOW_DB_RESTART:-}" == 1 ]]; then allow_db=1; fi
+# shellcheck disable=SC2029 # expanded here on purpose: allow_db is only ever 0 or 1
+ssh "${SSH_OPTS[@]}" "$HOST" "INSTALL_ALLOW_DB_RESTART=${allow_db} bash ${STAGE_DIR}/scripts/remote-bootstrap.sh"
 
 echo "INNGEST_LIGHTSAIL_IP=${IP}" >"${ROOT}/.setup.local"
 
