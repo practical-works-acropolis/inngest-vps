@@ -11,6 +11,7 @@
 #   Until 1-3 pass, nothing under /opt/inngest changes, .env included. Then the staged tree is
 #   published over it and:
 #   4. A Caddyfile change on a caddy that is not being recreated goes live by `caddy reload`.
+#      A recreated postgres or redis is followed by one inngest restart once they are healthy.
 #   5. /health through Caddy must answer 200 (a warning only when caddy was just created).
 set -euo pipefail
 
@@ -24,12 +25,24 @@ fi
 
 mkdir -p backups scripts status .deploy-state
 
-dc() {
+dk() {
   if docker info >/dev/null 2>&1; then
-    docker compose "$@"
+    docker "$@"
   else
-    sudo docker compose "$@"
+    sudo docker "$@"
   fi
+}
+dc() { dk compose "$@"; }
+wait_healthy() { # wait_healthy <service>: until its container's healthcheck says healthy
+  local try id status=unknown
+  for (( try = 1; try <= ${DEPLOY_HEALTHY_TRIES:-150}; try++ )); do
+    id="$(dc ps -q "$1")"
+    if [[ -n "$id" ]]; then status="$(dk inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"; fi
+    if [[ "$status" == healthy ]]; then return 0; fi
+    sleep 2
+  done
+  echo "$1 is not healthy (last status: ${status}); stopping the deploy here." >&2
+  return 1
 }
 # The staged compose file and .env, resolved against the LIVE directory: bind-mount sources then
 # match the running containers', so the plan shows only real changes (a staging path would
@@ -124,6 +137,19 @@ if (( caddy_changed && !caddy_new )); then
 fi
 cp "$CADDYFILE" "$APPLIED"
 
+# A recreated redis or postgres leaves a running inngest on dead pooled connections: minutes later
+# the executor gets "connection reset by peer", exits 1 and Docker restarts it, a second outage
+# (HOMEINFRA-934). So inngest is restarted here, once the databases are healthy. `restart`, not
+# `up --force-recreate`: the same container with the config `up -d` just applied, only the process
+# starts over. An inngest the plan recreates or creates already starts after them.
+restarted=none
+if (( ${#db_hits[@]} > 0 )) && [[ " ${recreate} ${create} " != *" inngest "* ]]; then
+  for svc in "${db_hits[@]}"; do wait_healthy "$svc"; done
+  dc restart inngest
+  wait_healthy inngest
+  restarted="inngest (after db recreate)"
+fi
+
 dc exec -T inngest inngest alpha doctor healthcheck
 
 # Nightly jobs, installed idempotently (re-running replaces each job's line, never duplicates it).
@@ -137,7 +163,7 @@ remove_cron /opt/inngest/scripts/backup-pg.sh
 remove_cron /opt/inngest/scripts/pg-retention.sh
 ensure_cron /opt/inngest/scripts/nightly-maintenance.sh "0 3 * * * /opt/inngest/scripts/nightly-maintenance.sh >> /var/log/inngest-nightly.log 2>&1"
 
-echo "Recreated: ${recreate:-none}. Created: ${create:-none}. Reloaded: ${reloaded}."
+echo "Recreated: ${recreate:-none}. Created: ${create:-none}. Reloaded: ${reloaded}. Restarted: ${restarted}."
 
 # Through Caddy, from the box itself. The domain is the only value read from .env.
 domain=""
