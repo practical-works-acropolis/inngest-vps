@@ -20,9 +20,17 @@ mkdir -p "$TMP/bin"
 # the global -f/--env-file/--project-directory/-p options (the validate's project directory
 # goes to $TMP/validate.pd). PLAN is what `up -d --dry-run` prints (on stderr, like compose).
 # `caddy validate` fails when the Caddyfile in its project directory contains INVALID.
+# `ps -q <svc>` answers cid-<svc>; `inspect` of it logs `health <svc>` and answers healthy,
+# or DB_HEALTH for postgres and redis.
 cat >"$TMP/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = info ] && exit 0
+if [ "$1" = inspect ]; then
+  svc="${*: -1}"; svc="${svc#cid-}"
+  printf 'health %s\n' "$svc" >>"$CALLS"
+  case "$svc" in postgres|redis) echo "${DB_HEALTH:-healthy}" ;; *) echo healthy ;; esac
+  exit 0
+fi
 shift # compose
 pd="$PWD"
 while [[ "${1:-}" == -* ]]; do
@@ -37,6 +45,7 @@ case "$*" in
   "up -d --dry-run") printf '%s\n' "$PLAN" >&2 ;;
   "config --services") printf 'caddy\ninngest\npostgres\nredis\n' ;;
   config) printf 'name: inngest\nservices: {}\n' ;;
+  "ps -q "*) printf 'cid-%s\n' "${*: -1}" ;;
   "run --rm --no-deps -T caddy caddy validate "*)
     printf '%s\n' "$pd" >"$TEST_TMP/validate.pd"
     if grep -q INVALID "$pd/caddy/Caddyfile"; then echo "Error: adapting config using caddyfile: unrecognized directive: INVALID" >&2; exit 1; fi
@@ -83,6 +92,8 @@ deploy() { # deploy [env...]: runs the STAGED bootstrap, as install.sh does; set
 snap() { (cd "$1" && find . -path ./.deploy-state -prune -o -type f -print | LC_ALL=C sort | while read -r f; do cksum "$f"; done); }
 called() { grep -qxF -- "$1" "$CALLS"; }
 reloaded() { grep -q '^exec -T caddy caddy reload ' "$CALLS"; }
+restarts() { grep -c '^restart inngest$' "$CALLS" || true; }
+at() { grep -nxF -- "$1" "$CALLS" | head -1 | cut -d: -f1; } # first line number of a call
 has() { [[ "$OUT" == *"$1"* ]] || fail "$2: output lacks '$1':"$'\n'"$OUT"; }
 
 # 0. The mount: caddy sees caddy/ as a directory, so a renamed-in file reaches the container.
@@ -98,6 +109,8 @@ has "Plan: recreate [none], create [none]" "no change"
 has "Recreated: none. Created: none. Reloaded: none." "no change"
 has "/health answered 200" "no change"
 ! reloaded || fail "no-change deploy reloaded caddy"
+[ "$(restarts)" = 0 ] || fail "no-change deploy restarted inngest"
+has "Restarted: none." "no change"
 pass "no-change deploy recreates and reloads nothing"
 
 # 2. Caddyfile only: validated, then reloaded in place, no container recreated.
@@ -108,6 +121,7 @@ called "run --rm --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile
 called "exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile" || fail "caddy not reloaded"
 [ "$(grep -n 'caddy validate' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'caddy reload' "$CALLS" | cut -d: -f1)" ] || fail "reload ran before validate"
 has "Recreated: none. Created: none. Reloaded: caddy." "Caddyfile only"
+[ "$(restarts)" = 0 ] || fail "Caddyfile-only deploy restarted inngest"
 [ "$(cat "$TMP/validate.pd")" = "$STAGE" ] || fail "validate did not read the staged Caddyfile"
 cmp -s "$STAGE/caddy/Caddyfile" "$BOX/caddy/Caddyfile" || fail "staged Caddyfile not published"
 cmp -s "$BOX/caddy/Caddyfile" "$BOX/.deploy-state/Caddyfile.applied" || fail "applied Caddyfile not recorded"
@@ -132,6 +146,33 @@ called "up -d" || fail "flagged deploy did not run up -d"
 has "Recreated: postgres. Created: none." "db allowed"
 pass "postgres recreate allowed with INSTALL_ALLOW_DB_RESTART=1"
 
+# 4b. A db recreate is followed by exactly one inngest restart, after the db is healthy
+# (HOMEINFRA-934): a running inngest otherwise keeps dead pooled connections and crashes later.
+[ "$(restarts)" = 1 ] || fail "db recreate: expected 1 inngest restart, got $(restarts)"
+[ "$(at "up -d")" -lt "$(at "health postgres")" ] || fail "db health checked before up -d"
+[ "$(at "health postgres")" -lt "$(at "restart inngest")" ] || fail "inngest restarted before postgres was healthy"
+[ "$(at "restart inngest")" -lt "$(at "health inngest")" ] || fail "inngest health not awaited after the restart"
+has "Restarted: inngest (after db recreate)." "db restart"
+new_box; PLAN="$(line caddy Running; line inngest Running; line postgres Running; line redis Recreate)" deploy INSTALL_ALLOW_DB_RESTART=1
+[ "$RC" = 0 ] || fail "redis recreate with the flag failed: $OUT"
+[ "$(restarts)" = 1 ] || fail "redis recreate: expected 1 inngest restart, got $(restarts)"
+[ "$(at "health redis")" -lt "$(at "restart inngest")" ] || fail "inngest restarted before redis was healthy"
+pass "a db recreate restarts inngest once, after the db is healthy"
+
+# 4c. An inngest the plan already recreates starts after the dbs; no second restart.
+new_box; PLAN="$(line caddy Running; line inngest Recreate; line postgres Recreate; line redis Recreate)" deploy INSTALL_ALLOW_DB_RESTART=1
+[ "$RC" = 0 ] || fail "db + inngest recreate failed: $OUT"
+[ "$(restarts)" = 0 ] || fail "recreated inngest was restarted again"
+has "Restarted: none." "inngest recreated"
+pass "an inngest already in the recreate list is not restarted again"
+
+# 4d. A db that never turns healthy stops the deploy without restarting inngest.
+new_box; PLAN="$(line caddy Running; line inngest Running; line postgres Running; line redis Recreate)" deploy INSTALL_ALLOW_DB_RESTART=1 DB_HEALTH=starting DEPLOY_HEALTHY_TRIES=2
+[ "$RC" != 0 ] || fail "deploy passed with an unhealthy redis: $OUT"
+has "redis is not healthy (last status: starting)" "unhealthy db"
+[ "$(restarts)" = 0 ] || fail "inngest restarted onto an unhealthy redis"
+pass "an unhealthy db stops the deploy before inngest is restarted"
+
 # 5. An invalid Caddyfile fails the deploy before anything changes; the old config keeps serving.
 new_box; echo "INVALID" >>"$STAGE/caddy/Caddyfile"; echo "NEW_NAME=1" >>"$STAGE/.env"; before="$(snap "$BOX")"
 PLAN="$ALL_RUNNING" deploy
@@ -148,6 +189,7 @@ new_box; echo "# a change" >>"$STAGE/caddy/Caddyfile"
 PLAN="$(line caddy Recreate; line inngest Running; line postgres Running; line redis Running)" deploy
 [ "$RC" = 0 ] || fail "caddy recreate deploy failed: $OUT"
 has "Recreated: caddy. Created: none. Reloaded: none." "caddy recreated"
+[ "$(restarts)" = 0 ] || fail "caddy recreate restarted inngest"
 ! reloaded || fail "recreated caddy was also reloaded"
 pass "a recreated caddy is not reloaded"
 
